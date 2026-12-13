@@ -63,6 +63,7 @@ const TOOL_TITLES: Record<string, string> = {
   list_incidents: 'List recent incidents',
   list_agents: 'List agents',
   get_agent_live: 'Read live inventory',
+  get_workload: 'Check current state',
   get_fix_status: 'Check fix status',
   apply_fix: 'Apply fix',
 };
@@ -183,7 +184,15 @@ function AskAiDock({ presence, busy }: { presence: Presence; busy: boolean }) {
   );
 }
 
-function MessageParts({ message, onRespond }: { message: UIMessage; onRespond: ApprovalResponder }) {
+function MessageParts({
+  message,
+  busy,
+  onRespond,
+}: {
+  message: UIMessage;
+  busy: boolean;
+  onRespond: ApprovalResponder;
+}) {
   return (
     <>
       {message.parts.map((part, i) => {
@@ -199,7 +208,7 @@ function MessageParts({ message, onRespond }: { message: UIMessage; onRespond: A
         if (isToolUIPart(part)) {
           const name = getToolName(part);
           // Fixes get an approval card instead of a tool log (see FixApproval).
-          if (name === 'apply_fix') return <FixApproval key={i} part={part} onRespond={onRespond} />;
+          if (name === 'apply_fix') return <FixApproval key={i} part={part} busy={busy} onRespond={onRespond} />;
           return (
             <Tool key={i}>
               <ToolHeader type={`tool-${name}`} state={part.state} title={TOOL_TITLES[name] ?? name} />
@@ -265,7 +274,8 @@ function AskAiSession() {
     transport,
     throttle: 50,
     // After the user approves or denies a fix, send the answer back so the
-    // server runs (or skips) it and the model can follow up.
+    // server runs (or skips) it, waits for the outcome, and the model goes on
+    // from there (done, or a next fix to approve).
     sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
   });
   const respondToFix: ApprovalResponder = (approvalId, approved) =>
@@ -491,7 +501,7 @@ function AskAiSession() {
                     messages.map((m) => (
                       <Message from={m.role} key={m.id}>
                         <MessageContent>
-                          <MessageParts message={m} onRespond={respondToFix} />
+                          <MessageParts message={m} busy={busy} onRespond={respondToFix} />
                         </MessageContent>
                       </Message>
                     ))

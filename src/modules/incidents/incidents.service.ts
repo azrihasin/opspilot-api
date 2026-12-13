@@ -140,6 +140,54 @@ export class IncidentsService {
     });
   }
 
+  async getFixCommand(id: string) {
+    return this.prisma.agentFixCommand.findUnique({ where: { id } });
+  }
+
+  /** Recorded rollouts of a Deployment, and images its pods failed to pull. */
+  async deploymentRollouts(
+    agentId: string,
+    namespace: string,
+    deployment: string,
+  ) {
+    const [rollouts, pullErrors] = await Promise.all([
+      this.prisma.incident.findMany({
+        where: {
+          agentId,
+          namespace,
+          type: 'DeploymentRollout',
+          resource: `deployment/${deployment}`,
+        },
+        orderBy: { occurredAt: 'desc' },
+        take: 50,
+        select: { occurredAt: true, metadata: true },
+      }),
+      this.prisma.incident.findMany({
+        where: {
+          agentId,
+          namespace,
+          type: 'ImagePullBackOff',
+          resource: { startsWith: `pod/${deployment}-` },
+        },
+        orderBy: { occurredAt: 'desc' },
+        take: 50,
+        select: { resource: true, metadata: true },
+      }),
+    ]);
+    const failedImages = new Set<string>();
+    for (const e of pullErrors) {
+      const pod = (e.resource || '').slice('pod/'.length);
+      const image = (e.metadata as { image?: unknown } | null)?.image;
+      if (
+        typeof image === 'string' &&
+        inferDeploymentFromPodName(pod) === deployment
+      ) {
+        failedImages.add(image);
+      }
+    }
+    return { rollouts, failedImages };
+  }
+
   async enqueueAgentFix(
     incidentId: string,
     input: {

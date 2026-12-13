@@ -1,6 +1,5 @@
 import type { DynamicToolUIPart, ToolUIPart } from 'ai';
 import { CheckIcon, WrenchIcon, XIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
 import {
   Confirmation,
   ConfirmationAction,
@@ -22,10 +21,12 @@ type FixInput = {
   summary?: string;
 };
 
-/** Output of apply_fix once the fix is queued. */
-type FixQueued = { incidentId: string; commandId: string; type: string; status: string; summary: string };
-
-type FixCommand = { id: string; status: string; result?: unknown; error?: string | null };
+/** Output of apply_fix, streamed while the backend follows the fix (FixProgress in ask-ai.service.ts). */
+type FixProgress = {
+  phase?: 'queued' | 'applying' | 'verifying' | 'done';
+  outcome?: 'recovered' | 'not_recovered' | 'failed' | 'cancelled' | 'unknown';
+  detail?: string;
+};
 
 export type ApprovalResponder = (approvalId: string, approved: boolean) => void;
 
@@ -48,16 +49,25 @@ function fixValue(input: FixInput | undefined): string | null {
 /**
  * Approval card for a fix the model proposed with apply_fix, the Ask AI
  * equivalent of Ask Pulse's "Yes, apply via Pulse": nothing runs until the
- * user approves, then the agent applies it and the card shows live status.
+ * user approves. Then the card follows the fix until the workload has
+ * recovered, or clearly has not. `busy` is false once the reply has ended.
  */
-export function FixApproval({ part, onRespond }: { part: ToolUIPart | DynamicToolUIPart; onRespond: ApprovalResponder }) {
+export function FixApproval({
+  part,
+  busy,
+  onRespond,
+}: {
+  part: ToolUIPart | DynamicToolUIPart;
+  busy: boolean;
+  onRespond: ApprovalResponder;
+}) {
   const input = part.input as FixInput | undefined;
   const approval = part.approval;
   // What OpsPilot will actually run, written by the server when it checked the proposal.
   const plan = approval?.requestReason || input?.summary || 'Apply the proposed fix';
   const why = input?.summary && input.summary !== plan ? input.summary : null;
   const value = fixValue(input);
-  const queued = part.state === 'output-available' ? (part.output as FixQueued) : null;
+  const progress = part.state === 'output-available' ? (part.output as FixProgress) : null;
 
   if (part.state === 'input-streaming' || part.state === 'input-available') {
     return (
@@ -97,8 +107,8 @@ export function FixApproval({ part, onRespond }: { part: ToolUIPart | DynamicToo
               : 'You denied this fix. Nothing was changed.'}
           </span>
         </ConfirmationRejected>
-        {part.state === 'output-error' && <span className="text-destructive">Couldn't queue the fix: {part.errorText}</span>}
-        {queued && <FixStatus queued={queued} />}
+        {part.state === 'output-error' && <span className="text-destructive">Couldn't run the fix: {part.errorText}</span>}
+        {progress && <FixStatus progress={progress} busy={busy} />}
       </ConfirmationTitle>
       <ConfirmationActions>
         <ConfirmationAction variant="outline" onClick={() => approval && onRespond(approval.id, false)}>
@@ -110,50 +120,38 @@ export function FixApproval({ part, onRespond }: { part: ToolUIPart | DynamicToo
   );
 }
 
-const STATUS: Record<string, { label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline'; done: boolean }> = {
-  pending: { label: 'Queued for the agent', variant: 'secondary', done: false },
-  claimed: { label: 'Agent is applying it', variant: 'secondary', done: false },
-  succeeded: { label: 'Applied', variant: 'default', done: true },
-  failed: { label: 'Failed', variant: 'destructive', done: true },
-  cancelled: { label: 'Cancelled (a newer fix replaced it)', variant: 'outline', done: true },
+type Status = { label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' };
+
+const PHASES: Record<string, Status> = {
+  queued: { label: 'Queued for the agent', variant: 'secondary' },
+  applying: { label: 'Agent is applying it', variant: 'secondary' },
+  verifying: { label: 'Applied, checking recovery', variant: 'secondary' },
 };
 
-/** Polls the same endpoint as Ask Pulse until the agent reports a result. */
-function FixStatus({ queued }: { queued: FixQueued }) {
-  const [cmd, setCmd] = useState<FixCommand>({ id: queued.commandId, status: queued.status });
-  const info = STATUS[cmd.status] ?? { label: cmd.status, variant: 'outline' as const, done: true };
+const OUTCOMES: Record<string, Status> = {
+  recovered: { label: 'Solved: workload is healthy', variant: 'default' },
+  not_recovered: { label: 'Applied, but still failing', variant: 'destructive' },
+  failed: { label: 'Could not be applied', variant: 'destructive' },
+  cancelled: { label: 'Cancelled (a newer fix replaced it)', variant: 'outline' },
+  unknown: { label: 'Result not known yet', variant: 'outline' },
+};
 
-  useEffect(() => {
-    if (info.done) return;
-    let stopped = false;
-    const tick = async () => {
-      try {
-        const res = await fetch(`/dashboard/incidents/${encodeURIComponent(queued.incidentId)}/apply-status`, {
-          cache: 'no-store',
-        });
-        const data = (await res.json()) as { commands?: FixCommand[] };
-        const found = data.commands?.find((c) => c.id === queued.commandId);
-        if (found && !stopped) setCmd(found);
-      } catch {
-        /* try again on the next tick */
-      }
-    };
-    void tick();
-    const timer = window.setInterval(tick, 3000);
-    return () => {
-      stopped = true;
-      window.clearInterval(timer);
-    };
-  }, [info.done, queued.commandId, queued.incidentId]);
-
-  const detail = cmd.error || (typeof cmd.result === 'string' ? cmd.result : null);
+/** Where the fix is now, or how it ended. */
+function FixStatus({ progress, busy }: { progress: FixProgress; busy: boolean }) {
+  const running = progress.phase !== 'done' && busy;
+  const status =
+    progress.phase === 'done'
+      ? OUTCOMES[progress.outcome ?? 'unknown']
+      : running
+        ? PHASES[progress.phase ?? 'queued']
+        : { label: 'Stopped watching this fix', variant: 'outline' as const };
   return (
-    <span className="flex flex-col gap-1">
+    <span className="flex flex-col gap-1" aria-live="polite">
       <span className="flex items-center gap-2">
-        {!info.done && <Loader size={14} />}
-        <Badge variant={info.variant}>{info.label}</Badge>
+        {running && <Loader size={14} />}
+        <Badge variant={status.variant}>{status.label}</Badge>
       </span>
-      {detail && <span className="font-mono text-xs break-words">{detail.slice(0, 400)}</span>}
+      {progress.detail && <span className="font-mono text-xs break-words">{progress.detail.slice(0, 400)}</span>}
     </span>
   );
 }

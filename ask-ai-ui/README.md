@@ -88,13 +88,17 @@ The chat is served by the API module `src/modules/ask-ai` in opspilot-api:
 - **Read tools.** The same view Ask Pulse's MCP server exposes:
   `get_incident` (including the evidence snapshot and logs),
   `list_incidents`, `list_agents`, `get_agent_live` and `get_fix_status`.
+  Plus `get_workload`: how the open incident's workload looks now (deployed
+  image, pods) and which images it used before, taken from recorded rollouts,
+  so a rollback uses a real image instead of a guessed tag.
 - **Fixes, with your approval (`apply_fix`).** The same flow as Ask Pulse:
   the AI proposes, you confirm, then the agent applies it.
   1. The model calls `apply_fix` with an allowlisted action (`restart`,
      `set_image`, `set_memory`, `scale`) and a concrete value.
   2. The server checks it with Ask Pulse's own code (`sanitizeLlmOptions`,
      cluster prefill, `buildAgentFixPlan`). An invalid fix is turned down
-     with the reason, and the model sees why. A valid one becomes an AI SDK
+     with the reason, and the model sees why. So is a fix that would change
+     nothing, such as the image already deployed. A valid one becomes an AI SDK
      tool approval request, showing the exact plan, such as "Restart Docker
      container ticket-redis on vm-ticket-sim-01".
   3. The chat shows it as an AI Elements `Confirmation` card
@@ -104,8 +108,16 @@ The chat is served by the API module `src/modules/ask-ai` in opspilot-api:
      (`lastAssistantMessageIsCompleteWithApprovalResponses`). The server
      queues the fix with `enqueueAgentFix`, the same queue as Ask Pulse's
      "Yes, apply via Pulse".
-  5. The card polls `/dashboard/incidents/:id/apply-status` until the agent
-     reports Applied or Failed.
+  5. The tool keeps running until the result is known (`fix-followup.ts`).
+     The agent's "succeeded" only means the change was accepted, so the server
+     then watches the pods or container in the agent's heartbeats. Three
+     healthy heartbeats in a row (about 30 s) count as recovered, three
+     failing ones as not recovered. The card shows each stage.
+  6. The model gets that outcome in the same reply. If the workload still
+     fails, it proposes a different fix, with a new approval. When an image
+     change fails and an earlier image is on record, the server requires that
+     proposal (`prepareStep`) rather than leaving it to the prompt. After
+     three fixes that did not help it stops and explains.
 - **Approval safety.** Approval requests are HMAC-signed
   (`experimental_toolApprovalSecret`, key in `.opspilot/ask-ai-approval.key`),
   so the browser can't approve a fix the model didn't propose, or change
