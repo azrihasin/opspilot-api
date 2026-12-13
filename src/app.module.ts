@@ -6,6 +6,7 @@ import { IncidentsModule } from './modules/incidents/incidents.module';
 import { HealthModule } from './modules/health/health.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { LicensingModule } from './modules/licensing/licensing.module';
+import { AskAiModule } from './modules/ask-ai/ask-ai.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { LicensingModule } from './modules/licensing/licensing.module';
     EventsModule,
     IncidentsModule,
     DashboardModule,
+    AskAiModule,
   ],
 })
 export class AppModule {}

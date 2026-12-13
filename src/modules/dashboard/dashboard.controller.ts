@@ -10,6 +10,8 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { AgentsService } from '../agents/agents.service';
 import { IncidentsService } from '../incidents/incidents.service';
 import { LicensingService } from '../licensing/licensing.service';
@@ -57,6 +59,19 @@ export class DashboardController {
     private readonly clusterPrefill: ClusterPrefillService,
     private readonly aiSuggestions: AiSuggestionService,
   ) {}
+
+  /** Ask AI UI bundle (shadcn/ui + AI Elements), built from ask-ai-ui/. */
+  @Get('assets/ask-ai.js')
+  askAiBundle(@Res() res: Response) {
+    const file = join(process.cwd(), 'ask-ai-ui', 'dist', 'ask-ai.js');
+    if (!existsSync(file)) {
+      // Not built yet: the plain server-rendered Ask AI button keeps working.
+      res.status(404).type('application/javascript').send('/* ask-ai bundle not built: npm run ask-ai:build */');
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-cache');
+    res.type('application/javascript').sendFile(file);
+  }
 
   @Get()
   @Header('Content-Type', 'text/html; charset=utf-8')
@@ -235,7 +250,7 @@ export class DashboardController {
       <p><a href="/dashboard">← Back to dashboard</a> · <a href="/dashboard/incidents/${esc(i.id)}">Incident detail</a></p>
       <h2>Suggested fix</h2>
       <p class="fix">${esc(fix)}</p>
-      <p>${askAgentButton(i.id)}</p>
+      <p>${askButtons(i.id)}</p>
       <p class="muted">Chat through options, then confirm — the in-cluster agent applies the allowlisted fix.</p>
     </section>`,
       );
@@ -699,7 +714,7 @@ export class DashboardController {
       false,
       `
     <section>
-      <p><a href="/dashboard">← Back to dashboard</a> · <a href="/dashboard/incidents/${esc(i.id)}">Incident detail</a> · ${askAgentButton(i.id)} · <a href="/dashboard/incidents/${esc(i.id)}/suggestion">View suggestion</a></p>
+      <p><a href="/dashboard">← Back to dashboard</a> · <a href="/dashboard/incidents/${esc(i.id)}">Incident detail</a> · ${askButtons(i.id)} · <a href="/dashboard/incidents/${esc(i.id)}/suggestion">View suggestion</a></p>
       ${banner}
       <h2>1. Suggested fix</h2>
       <p class="fix">${esc(fix)}</p>
@@ -836,7 +851,7 @@ export class DashboardController {
     let actionLink = '';
     if ((i.severity || '').toLowerCase() !== 'info') {
       if (target.deployment || isDockerContainerIncident(i)) {
-        actionLink = ` · ${askAgentButton(i.id)}`;
+        actionLink = ` · ${askButtons(i.id)}`;
       } else if (this.incidentsService.suggestionAction(i) === 'view') {
         actionLink = ` · <a class="btn" href="/dashboard/incidents/${esc(i.id)}/suggestion">View suggestion</a>`;
       }
@@ -1384,6 +1399,7 @@ function layout(
   setInterval(function(){
     var w = document.getElementById('ask-widget');
     if (w && !w.hidden) return;
+    if (document.documentElement.getAttribute('data-ask-ai-open') === '1') return;
     if (url) location.href = url;
     else location.reload();
   }, 15000);
@@ -1495,6 +1511,14 @@ function layout(
     a.btn { text-decoration: none; }
     .autofix-col { min-width: 9.5rem; position: sticky; left: 0; background: var(--panel); z-index: 1; }
     .autofix-btn { font-weight: 700; white-space: nowrap; font-size: 0.75rem; }
+    .ask-actions { display: inline-flex; align-items: center; gap: 0.35rem; flex-wrap: nowrap; vertical-align: middle; }
+    .btn.ai-btn {
+      display: inline-flex; align-items: center; gap: 0.3rem;
+      background: linear-gradient(135deg, #6a4cff 0%, #3a7bd5 100%);
+      border-color: rgba(160, 140, 255, 0.55); color: #fff;
+    }
+    .btn.ai-btn:hover { border-color: #c7b8ff; filter: brightness(1.08); }
+    .btn.ai-btn .ai-star { flex: none; }
     .ask-widget {
       position: fixed; right: 1.15rem; bottom: 1.15rem; z-index: 80;
       width: min(420px, calc(100vw - 1.5rem));
@@ -1745,6 +1769,7 @@ function layout(
   <main>${body}</main>
   ${askAgentWidgetMarkup()}
   ${askAgentWidgetScript()}
+  <script src="/dashboard/assets/ask-ai.js" defer></script>
   ${refreshScript}
   ${script}
 </body>
@@ -1753,6 +1778,18 @@ function layout(
 
 function askAgentButton(incidentId: string): string {
   return `<button type="button" class="btn primary autofix-btn js-ask-agent" data-incident-id="${esc(incidentId)}">Ask Pulse</button>`;
+}
+
+/** Sparkle "AI" star icon (inherits button text color). */
+const AI_STAR_ICON = `<svg class="ai-star" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path fill="currentColor" d="M10 3.5l1.9 5.6 5.6 1.9-5.6 1.9L10 18.5l-1.9-5.6L2.5 11l5.6-1.9L10 3.5z"/><path fill="currentColor" d="M18.5 2l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z"/><path fill="currentColor" opacity=".8" d="M18 15.5l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6.6-1.7z"/></svg>`;
+
+function askAiButton(incidentId: string): string {
+  return `<button type="button" class="btn ai-btn autofix-btn js-ask-ai" data-incident-id="${esc(incidentId)}" title="Ask AI about this incident">${AI_STAR_ICON}<span>Ask AI</span></button>`;
+}
+
+/** Ask Pulse + Ask AI, side by side. */
+function askButtons(incidentId: string): string {
+  return `<span class="ask-actions">${askAgentButton(incidentId)}${askAiButton(incidentId)}</span>`;
 }
 
 function askAgentWidgetMarkup(): string {
@@ -2398,6 +2435,22 @@ function askAgentWidgetScript(): string {
     ev.preventDefault();
     openAsk(t.getAttribute('data-incident-id'));
   });
+  // Ask AI: placeholder until its chat is wired. Fires an event other code can hook into.
+  document.addEventListener('click', function(ev){
+    var b = ev.target && ev.target.closest ? ev.target.closest('.js-ask-ai') : null;
+    if (!b) return;
+    ev.preventDefault();
+    var handled = !document.dispatchEvent(new CustomEvent('opspilot:ask-ai', {
+      cancelable: true,
+      detail: { incidentId: b.getAttribute('data-incident-id') }
+    }));
+    if (handled || b.getAttribute('data-busy') === '1') return;
+    var label = b.querySelector('span');
+    if (!label) return;
+    b.setAttribute('data-busy', '1');
+    label.textContent = 'Coming soon';
+    setTimeout(function(){ label.textContent = 'Ask AI'; b.removeAttribute('data-busy'); }, 1600);
+  });
   composer.addEventListener('submit', function(ev){
     ev.preventDefault();
     afterInput();
@@ -2740,7 +2793,7 @@ function renderDashboardIncidentRows(
       const target = resolveDeploymentTarget(i);
       let actionCell = '<span class="muted">—</span>';
       if (target.deployment || isDockerContainerIncident(i)) {
-        actionCell = askAgentButton(i.id);
+        actionCell = askButtons(i.id);
       } else if (incidentsService.suggestionAction(i) === 'view') {
         actionCell = `<a class="btn autofix-btn" href="/dashboard/incidents/${esc(i.id)}/suggestion">View suggestion</a>`;
       }

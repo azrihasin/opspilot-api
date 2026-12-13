@@ -11,3 +11,6 @@ coverage/
 /prisma/*.db
 /prisma/*.db-journal
 .opspilot-cursor-agents/
+# Ask AI settings saved from the dashboard (contains the OpenAI API key)
+.opspilot/
+*.tsbuildinfo

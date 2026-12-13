@@ -5,9 +5,11 @@ import { loadDotEnv } from './load-env';
 
 async function bootstrap() {
   loadDotEnv();
-  const app = await NestFactory.create(AppModule);
+  // Body parsers are registered below. Ask AI's chat posts the whole
+  // conversation, so JSON accepts up to 5mb instead of the 100kb default.
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
   // HTML dashboard forms post application/x-www-form-urlencoded.
-  app.use(json());
+  app.use(json({ limit: '5mb' }));
   app.use(urlencoded({ extended: true }));
   const port = Number(process.env.PORT || 3000);
   // Prefer dual-stack (::) so localhost (::1) and 127.0.0.1 both work on macOS.
